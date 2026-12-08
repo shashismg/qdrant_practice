@@ -1,0 +1,201 @@
+[
+  {"id": 1, "topic": "fundamentals", "difficulty": 1, "tags": ["concept"],
+   "question": "What is a vector database, and why not just store embeddings in a normal database?",
+   "answer": "A vector database stores embeddings and answers nearest-neighbour queries: 'which stored vectors are closest to this one?'. A plain table can only do that by comparing the query against every row, which is O(N). A vector database builds an approximate nearest neighbour (ANN) index such as HNSW so search is roughly logarithmic, and it combines that index with metadata filtering, quantization, and horizontal scaling."},
+
+  {"id": 2, "topic": "fundamentals", "difficulty": 1, "tags": ["concept", "data-model"],
+   "question": "Explain Qdrant's data model: collection, point, vector, payload.",
+   "answer": "A collection is a named set of points that share the same vector configuration (size and distance metric). A point is one record: an id, one or more vectors, and an optional payload. The payload is arbitrary JSON metadata used for filtering and for returning the original content. Roughly: collection = table, point = row, vector = the searchable column, payload = the other columns."},
+
+  {"id": 3, "topic": "fundamentals", "difficulty": 1, "tags": ["distance", "concept"],
+   "question": "Which distance metrics does Qdrant support and how do you choose one?",
+   "answer": "Cosine, Dot product, Euclidean and Manhattan. Choose the metric the embedding model was trained with, which is usually cosine. With Cosine, Qdrant normalises vectors once at insert time and then uses a fast dot product. Dot product is sensitive to vector length, so it suits models where magnitude carries meaning. Euclidean and Manhattan are distances, so a lower score is better; for Cosine and Dot a higher score is better."},
+
+  {"id": 4, "topic": "fundamentals", "difficulty": 1, "tags": ["data-model", "upsert"],
+   "question": "What can be used as a point ID, and what does upsert do when the ID already exists?",
+   "answer": "Point IDs are either unsigned 64-bit integers or UUIDs; arbitrary strings are not allowed. Upsert is idempotent: if the ID exists the whole point (vectors and payload) is replaced, otherwise it is inserted. That makes retries safe. A common pattern is a deterministic UUID derived from the source document id plus chunk number, so re-ingesting a document overwrites its old chunks instead of duplicating them."},
+
+  {"id": 5, "topic": "fundamentals", "difficulty": 2, "tags": ["data-model", "named-vectors"],
+   "question": "What are named vectors and when would you use them?",
+   "answer": "Named vectors let one point carry several vectors, each with its own size, distance metric and index settings. Examples: a title embedding and a body embedding, an image embedding and a text embedding, or a dense vector next to a sparse vector for hybrid search. At query time you pick which one to search with the 'using' parameter. It avoids keeping several collections in sync."},
+
+  {"id": 6, "topic": "fundamentals", "difficulty": 2, "tags": ["sparse", "dense", "concept"],
+   "question": "What is the difference between dense and sparse vectors?",
+   "answer": "A dense vector has a fixed number of dimensions (for example 384 or 1536), almost all non-zero, produced by a neural model; it captures meaning, so paraphrases land close together. A sparse vector has a huge dimensionality (the vocabulary) with only a few non-zero entries, stored as index/value pairs; each dimension is a term, so it captures exact keyword overlap like BM25 or SPLADE. Dense is searched with HNSW, sparse with an exact inverted index."},
+
+  {"id": 7, "topic": "fundamentals", "difficulty": 3, "tags": ["multivector", "reranking"],
+   "question": "What are multivectors and late interaction (ColBERT) in Qdrant?",
+   "answer": "A multivector stores a matrix per point: one small vector per token instead of one vector per document. Similarity is computed with MaxSim: for each query token take the best matching document token, then sum. This late interaction is more precise than a single pooled vector but costs far more memory, so the usual design is to retrieve candidates with a normal dense vector and rerank them with the multivector, often with HNSW disabled (m=0) for the multivector."},
+
+  {"id": 8, "topic": "fundamentals", "difficulty": 2, "tags": ["embeddings", "migration"],
+   "question": "What happens if you want to change your embedding model?",
+   "answer": "Vectors from different models live in different spaces and are not comparable, and a vector's size is fixed when the collection is created. So you must re-embed everything. The safe way is to build a new collection (or add a new named vector), backfill it, validate quality, and then atomically switch a collection alias from the old collection to the new one so the application sees no downtime."},
+
+  {"id": 9, "topic": "indexing", "difficulty": 2, "tags": ["hnsw", "concept"],
+   "question": "How does HNSW work?",
+   "answer": "HNSW (Hierarchical Navigable Small World) is a multi-layer graph. Every vector is a node linked to its near neighbours. The top layers are sparse with long-range links, the bottom layer contains every node. A search enters at the top, greedily moves towards the query, drops down a layer and repeats, keeping a candidate list on the bottom layer. It is approximate: it gives roughly logarithmic search time in exchange for possibly missing a few true neighbours."},
+
+  {"id": 10, "topic": "indexing", "difficulty": 2, "tags": ["hnsw", "tuning"],
+   "question": "What do the HNSW parameters m, ef_construct and hnsw_ef control?",
+   "answer": "m is the number of edges per node: higher m gives better recall but more memory and slower builds. ef_construct is the size of the candidate list while building the graph: higher means a better quality graph and a slower build. hnsw_ef is the candidate list size at search time and can be set per request: higher means better recall and higher latency. m and ef_construct are build-time choices; hnsw_ef is the cheap knob you tune at query time."},
+
+  {"id": 11, "topic": "indexing", "difficulty": 2, "tags": ["hnsw", "exact-search", "thresholds"],
+   "question": "When does Qdrant NOT use the HNSW index for a search?",
+   "answer": "When the request sets exact=true; when a segment is still small and below indexing_threshold so no HNSW graph has been built yet; and when a filter is so selective that the planner decides scanning the few matching points via the payload index is cheaper than walking the graph (controlled by full_scan_threshold). Sparse vectors also never use HNSW: they use an inverted index and are exact."},
+
+  {"id": 12, "topic": "indexing", "difficulty": 3, "tags": ["segments", "optimizer", "internals"],
+   "question": "What are segments and what does the optimizer do?",
+   "answer": "A collection's shard is split into segments, each with its own vector storage, payload storage and indexes. New data goes into small appendable segments; the optimizer works in the background to merge small segments, build HNSW once a segment passes indexing_threshold, and vacuum segments with many deleted points. A search runs on all segments and merges results. While optimising, the collection status is yellow; green means everything is optimised."},
+
+  {"id": 13, "topic": "indexing", "difficulty": 2, "tags": ["wal", "durability", "internals"],
+   "question": "How does Qdrant make writes durable, and what does wait=true mean?",
+   "answer": "Every update is first written to a write-ahead log (WAL) and then applied to a segment; after a crash the WAL is replayed. With wait=false the request returns as soon as the operation is in the WAL (status acknowledged). With wait=true it returns only after the change is applied and visible to searches (status completed). Use wait=true when the next step reads its own write, and wait=false for bulk ingestion throughput."},
+
+  {"id": 14, "topic": "indexing", "difficulty": 2, "tags": ["memory", "on-disk", "storage"],
+   "question": "What is the difference between in-memory and on-disk (mmap) vector storage?",
+   "answer": "By default vectors are held in RAM, which is fastest. With on_disk=true vectors are memory-mapped from disk: the OS page cache keeps hot pages in memory, so RAM use drops but latency depends on disk speed and on how much fits in cache. The HNSW graph and the payload can also be put on disk. A common production layout is original vectors on disk plus quantized vectors in RAM."},
+
+  {"id": 15, "topic": "indexing", "difficulty": 2, "tags": ["bulk-upload", "tuning"],
+   "question": "How do you load a very large dataset into Qdrant efficiently?",
+   "answer": "Create payload indexes first, then upload in batches with parallel workers and wait=false. Defer graph building during the load, for example by setting m=0 or a very high indexing_threshold, and restore the real values afterwards so HNSW is built once instead of repeatedly. Use on-disk storage if the data does not fit in RAM, and use several shards so indexing runs in parallel."},
+
+  {"id": 16, "topic": "filtering", "difficulty": 3, "tags": ["filterable-hnsw", "concept"],
+   "question": "Pre-filtering vs post-filtering: what is the problem with each, and what does Qdrant do instead?",
+   "answer": "Post-filtering searches first and filters afterwards, so a strict filter can leave fewer than k results. Pre-filtering finds the matching ids first and then searches only those, which cannot use the graph and degrades to a slow scan on large matches. Qdrant filters during graph traversal (filterable HNSW): conditions are checked while walking the graph, and extra edges are built per indexed payload value so the graph stays connected even when a filter removes most nodes."},
+
+  {"id": 17, "topic": "filtering", "difficulty": 1, "tags": ["filter-clauses"],
+   "question": "What do must, should and must_not mean in a Qdrant filter?",
+   "answer": "must is AND: every condition has to match. should is OR: at least one condition has to match. must_not is NOT: none of the conditions may match. Clauses can be nested inside each other to build any boolean expression, and min_should lets you require at least N of a list of conditions. A filter restricts which points are eligible; it does not change the similarity score."},
+
+  {"id": 18, "topic": "filtering", "difficulty": 2, "tags": ["payload-index", "tuning"],
+   "question": "What is a payload index and why do you need one?",
+   "answer": "A payload index is a secondary index on a payload field, like an index on a SQL column. Types include keyword, integer, float, bool, datetime, geo, uuid and full-text. Without it a filter must read each point's payload; with it Qdrant can estimate how selective the filter is, choose a good search strategy, and build the extra HNSW edges that keep filtered search accurate. Create indexes only on fields you filter on, ideally before uploading data."},
+
+  {"id": 19, "topic": "filtering", "difficulty": 3, "tags": ["query-planner", "internals"],
+   "question": "How does Qdrant's query planner decide how to execute a filtered search?",
+   "answer": "It uses payload indexes to estimate the cardinality of the filter, meaning how many points match. If very few points match (below full_scan_threshold) it fetches them through the payload index and scores them exactly, skipping the graph. If many points match it uses filterable HNSW and checks the condition during traversal. The decision is made per segment. Without payload indexes the estimate is poor and filtered queries get slow."},
+
+  {"id": 20, "topic": "filtering", "difficulty": 2, "tags": ["conditions"],
+   "question": "What kinds of filter conditions does Qdrant support?",
+   "answer": "Exact match on a value, match any (IN) and match except (NOT IN), numeric and datetime range, geo bounding box, radius and polygon, full-text match on a text-indexed field, values count for arrays, is_empty and is_null, has_id for a list of point ids, has_vector for a named vector, and nested conditions for arrays of objects so that several conditions must hold on the same array element."},
+
+  {"id": 21, "topic": "hybrid", "difficulty": 2, "tags": ["hybrid-search", "concept"],
+   "question": "What is hybrid search and why is it used?",
+   "answer": "Hybrid search runs a dense (semantic) search and a sparse (keyword) search and fuses the two result lists. Dense vectors understand paraphrases but can miss exact tokens such as product codes, error ids, names and rare jargon. Sparse vectors match those tokens exactly but do not understand synonyms. Combining them is more robust than either alone, which is why hybrid retrieval is the usual default for RAG systems."},
+
+  {"id": 22, "topic": "hybrid", "difficulty": 2, "tags": ["fusion", "rrf", "dbsf"],
+   "question": "How do RRF and DBSF fusion work, and why not just add the scores?",
+   "answer": "Dense cosine scores and sparse BM25 scores are on different scales, so adding them is meaningless. Reciprocal Rank Fusion ignores scores and uses ranks only: each list contributes 1/(k + rank) to a document and the contributions are summed, so documents ranked well in several lists win. Distribution-Based Score Fusion normalises each list's scores using its mean and standard deviation and then sums them, which keeps information about how big the score gaps were."},
+
+  {"id": 23, "topic": "hybrid", "difficulty": 2, "tags": ["query-api", "prefetch", "multi-stage"],
+   "question": "What is prefetch in the Query API?",
+   "answer": "A prefetch is a sub-query whose results become the candidate set for the outer query, all in one server round trip. Hybrid search is two prefetches (dense and sparse) with a fusion query on top. Multi-stage search is a cheap prefetch, such as a quantized or small vector with a large limit, followed by an expensive rescoring query, such as a full vector or a ColBERT multivector, over only those candidates. Prefetches can be nested."},
+
+  {"id": 24, "topic": "hybrid", "difficulty": 3, "tags": ["bm25", "sparse", "idf"],
+   "question": "How do you implement BM25 keyword search in Qdrant?",
+   "answer": "With a sparse vector. Each term is hashed to an index and its value is the term-frequency part of BM25. Create the sparse vector with modifier=IDF and Qdrant maintains the inverse document frequency statistics for the collection and applies them at query time, so they stay correct as documents are added and removed. The query is a sparse vector of its terms. The search is exact, using an inverted index."},
+
+  {"id": 25, "topic": "hybrid", "difficulty": 2, "tags": ["reranking", "rag"],
+   "question": "What is reranking and where does it fit in a retrieval pipeline?",
+   "answer": "Retrieval embeds query and document separately (a bi-encoder), which is fast but coarse. A reranker such as a cross-encoder reads the query and one document together and outputs a more accurate relevance score, but is far too slow to run over the whole collection. So you retrieve a generous candidate set, for example the top 50 from hybrid search, rerank those, and pass the best 5 to the LLM. Late-interaction models can do the reranking inside Qdrant."},
+
+  {"id": 26, "topic": "quantization", "difficulty": 2, "tags": ["quantization", "concept", "memory"],
+   "question": "What is vector quantization and which types does Qdrant offer?",
+   "answer": "Quantization compresses vectors so more of them fit in RAM and comparisons are faster, at some cost in precision. Scalar quantization maps each float32 to an int8: 4x smaller with very little accuracy loss. Binary quantization keeps one bit per dimension: 32x smaller and extremely fast, but only accurate for high-dimensional models. Product quantization splits the vector into chunks replaced by codebook ids: the highest compression, but the slowest and least accurate."},
+
+  {"id": 27, "topic": "quantization", "difficulty": 3, "tags": ["quantization", "rescoring", "oversampling"],
+   "question": "What are rescoring and oversampling in quantized search?",
+   "answer": "Quantized vectors give approximate scores, so the ranking can be slightly wrong. With oversampling Qdrant retrieves more candidates than requested using the quantized vectors (limit times the oversampling factor), and with rescore=true it re-scores those candidates with the original full-precision vectors and returns the true top k. This recovers most of the lost accuracy while the expensive graph traversal still runs on the small quantized vectors."},
+
+  {"id": 28, "topic": "quantization", "difficulty": 3, "tags": ["quantization", "tuning"],
+   "question": "How do you choose between scalar, binary and product quantization?",
+   "answer": "Scalar int8 is the safe default: 4x memory saving and almost no recall loss on any model. Binary is for large collections with high-dimensional embeddings (about 1024 dimensions or more) from models known to tolerate it; always combine it with oversampling and rescoring. Product quantization is only for when memory is the overriding constraint and lower recall and speed are acceptable. Measure recall against exact search on your own data before deciding."},
+
+  {"id": 29, "topic": "quantization", "difficulty": 3, "tags": ["quantization", "memory", "on-disk"],
+   "question": "Describe the recommended memory layout when using quantization.",
+   "answer": "Keep the quantized vectors in RAM with always_ram=true and put the original vectors on disk with on_disk=true. The HNSW traversal touches only the compact in-memory vectors, and disk is read just for the handful of candidates that are rescored. This gives close to in-memory speed at a fraction of the RAM, and is the standard recipe for collections with tens or hundreds of millions of vectors."},
+
+  {"id": 30, "topic": "quantization", "difficulty": 2, "tags": ["memory", "capacity-planning"],
+   "question": "How do you estimate the RAM needed for a collection?",
+   "answer": "A rough rule is number of vectors x dimensions x 4 bytes x 1.5, where the 1.5 covers the HNSW graph and overhead. One million 768-dimensional vectors is about 4.6 GB. Scalar quantization divides the vector part by 4 and binary by 32 if originals go to disk. Payload and payload indexes are extra. Always confirm with a load test, because the estimate ignores payload size and segment overhead."},
+
+  {"id": 31, "topic": "queries", "difficulty": 2, "tags": ["recommend", "query-api"],
+   "question": "How does the recommendation query work?",
+   "answer": "Instead of a query vector you pass positive and negative examples, as point ids or raw vectors. With the average_vector strategy Qdrant combines them into a single query vector that leans towards the positives and away from the negatives, then runs a normal search. With best_score each candidate is scored against every example separately, which handles diverse examples better but is slower. The example points themselves are excluded from the results."},
+
+  {"id": 32, "topic": "queries", "difficulty": 3, "tags": ["discovery", "query-api"],
+   "question": "What is discovery search and how is it different from recommendation?",
+   "answer": "Discovery takes a target plus context pairs, each pair a positive and a negative example. Every pair splits the space into a preferred side and a rejected side; a candidate must first fall on the preferred side of as many pairs as possible, and only then is closeness to the target used to rank. So context acts like a hard constraint made of examples, whereas recommendation just blends examples into the query direction."},
+
+  {"id": 33, "topic": "queries", "difficulty": 2, "tags": ["grouping", "rag", "chunking"],
+   "question": "What is the grouping (group_by) feature and when do you need it?",
+   "answer": "When documents are split into chunks, the top results can all be chunks of the same document. Grouping returns the best groups by a payload field such as document_id, with up to group_size hits in each, so you get distinct documents. With with_lookup the shared document-level payload can be stored once in a separate collection and joined into the result rather than duplicated on every chunk."},
+
+  {"id": 34, "topic": "queries", "difficulty": 3, "tags": ["mmr", "diversity"],
+   "question": "What is MMR and why use it?",
+   "answer": "Maximal Marginal Relevance reranks candidates to balance relevance to the query against similarity to results already chosen. It picks the best hit, then repeatedly picks the candidate that is relevant but least similar to what is already selected. A diversity parameter controls the trade-off. It is useful when the nearest neighbours are near duplicates, so the LLM context or the results page covers more distinct information."},
+
+  {"id": 35, "topic": "queries", "difficulty": 2, "tags": ["pagination", "scroll"],
+   "question": "How do you paginate results, and what is scroll for?",
+   "answer": "Search supports limit and offset, but deep offsets are expensive because the engine still has to find and discard all the skipped results. Scroll is a different operation: it iterates over points without any similarity ranking, ordered by id or by an indexed payload field, using a cursor. Use scroll for exports, batch jobs and re-embedding; use search with small offsets for user-facing pages."},
+
+  {"id": 36, "topic": "queries", "difficulty": 3, "tags": ["score-boosting", "formula"],
+   "question": "How can you blend business signals such as recency or popularity into the ranking?",
+   "answer": "Use a formula query on top of a prefetch. The formula can combine the similarity score with payload values, conditions and decay functions, for example score plus a bonus if the item is in stock, or score multiplied by an exponential decay on the document's age. It runs server-side over the prefetched candidates. A filter cannot do this, because a filter only includes or excludes points and never changes the score."},
+
+  {"id": 37, "topic": "queries", "difficulty": 1, "tags": ["score-threshold"],
+   "question": "What is score_threshold and when should you use it?",
+   "answer": "It drops results whose similarity is worse than a cut-off, so a query with no good answer returns few or no points instead of the nearest irrelevant ones. That is useful in RAG so the LLM can say it does not know. The right value depends on the model and the metric, so calibrate it on real queries. It is not meaningful after rank-based fusion such as RRF, where scores are not similarities."},
+
+  {"id": 38, "topic": "distributed", "difficulty": 2, "tags": ["sharding", "replication", "cluster"],
+   "question": "Explain sharding and replication in Qdrant.",
+   "answer": "A collection is split into shards and each point is routed to one shard by hashing its id; a search fans out to all shards and merges the results. Sharding scales capacity and write throughput. replication_factor is the number of copies of each shard on different nodes; it provides availability when a node fails and more read throughput. Choose the shard count with growth in mind, since shards are the unit that is moved between nodes."},
+
+  {"id": 39, "topic": "distributed", "difficulty": 3, "tags": ["consistency", "raft", "cluster"],
+   "question": "What consistency guarantees does a Qdrant cluster give?",
+   "answer": "Cluster metadata such as collection definitions and shard placement goes through Raft and is strongly consistent. Point operations do not go through Raft, for speed, so they are eventually consistent by default and tunable. write_consistency_factor sets how many replicas must acknowledge a write. A read can ask for consistency of a number, majority, quorum or all. Write ordering weak, medium or strong controls whether writes are funnelled through a leader to avoid conflicting concurrent updates."},
+
+  {"id": 40, "topic": "distributed", "difficulty": 3, "tags": ["multitenancy", "design"],
+   "question": "How should you design multitenancy in Qdrant?",
+   "answer": "Use one collection with a tenant id in the payload and filter every query by it, not a collection per tenant, because thousands of collections waste resources. Create the keyword index on the tenant field with is_tenant=true so each tenant's data is stored together. Optionally set m=0 and payload_m=16 so no global graph is built, only a per-tenant graph. Very large tenants can be moved to their own shards with custom shard keys."},
+
+  {"id": 41, "topic": "operations", "difficulty": 2, "tags": ["snapshots", "backup"],
+   "question": "How do you back up and restore a Qdrant collection?",
+   "answer": "With snapshots. A snapshot is an archive of a collection's data and configuration on one node, created through the API and stored on local disk or in S3-compatible storage. Restore by recovering a collection from the snapshot file or URL. In a cluster each node holds only its own shards, so you snapshot every node. Snapshots are also the way to move a collection between clusters."},
+
+  {"id": 42, "topic": "operations", "difficulty": 2, "tags": ["aliases", "zero-downtime", "migration"],
+   "question": "What are collection aliases and how do they enable zero-downtime reindexing?",
+   "answer": "An alias is an extra name that points at a collection. The application always queries the alias. To reindex, such as for a new embedding model or new settings, build a second collection in the background, validate it, then switch the alias in one atomic operation. Readers move instantly to the new data, and rolling back is just switching the alias back. This is blue-green deployment for search indexes."},
+
+  {"id": 43, "topic": "operations", "difficulty": 2, "tags": ["security"],
+   "question": "How do you secure a Qdrant deployment?",
+   "answer": "Qdrant has no authentication by default, so never expose it directly. Set an API key, plus a read-only key for query-only services. Enable TLS for traffic between clients and nodes. For fine-grained access use JWT-based access control, which can limit a token to particular collections, to read-only access, or to points matching a payload filter. Also keep it on a private network and restrict the ports."},
+
+  {"id": 44, "topic": "operations", "difficulty": 2, "tags": ["monitoring", "observability"],
+   "question": "How do you monitor Qdrant and what do the collection statuses mean?",
+   "answer": "Qdrant exposes Prometheus metrics at /metrics, a telemetry endpoint, and health endpoints for Kubernetes probes. Collection status green means all segments are optimised, yellow means optimisation is in progress, grey means optimisation is pending (for example after a restart) and red means an error that needs attention. Watch search latency percentiles, the gap between points and indexed vectors, memory use, and whether the optimizer keeps up with writes."},
+
+  {"id": 45, "topic": "operations", "difficulty": 2, "tags": ["updates", "deletes", "payload"],
+   "question": "How do updates and deletes work, and what is the difference between set_payload and overwrite_payload?",
+   "answer": "set_payload merges the given keys into the existing payload, while overwrite_payload replaces the whole payload. Both can target points by id or by filter. Vectors can be updated without touching the payload. A delete only marks the point as deleted so searches skip it; the space is reclaimed later when the vacuum optimizer rebuilds the segment. Deleting by filter is the usual way to remove all chunks of a document."},
+
+  {"id": 46, "topic": "rag-design", "difficulty": 2, "tags": ["rag", "chunking", "payload"],
+   "question": "When building RAG on Qdrant, what do you store in each point?",
+   "answer": "One point per chunk. The vector is the embedding of the chunk text. The payload holds the chunk text itself, the document id and chunk position, the source or URL for citations, and every field you need to filter on such as tenant, language, access level and timestamp. Use a deterministic point id from document id and chunk index so re-ingestion is idempotent, and index the filterable fields."},
+
+  {"id": 47, "topic": "rag-design", "difficulty": 3, "tags": ["evaluation", "recall", "metrics"],
+   "question": "How do you measure retrieval quality?",
+   "answer": "Two separate things. Index quality is ANN recall: compare approximate results with exact=true results for the same queries, giving recall@k; this tells you what HNSW and quantization cost you. Relevance quality needs a labelled set of queries and correct documents, scored with precision@k, recall@k, MRR or NDCG; this tells you whether the embedding model, chunking and hybrid setup are right. Fix relevance first, then tune the index."},
+
+  {"id": 48, "topic": "rag-design", "difficulty": 3, "tags": ["comparison", "design"],
+   "question": "When would you choose Qdrant over pgvector, FAISS or a managed service like Pinecone?",
+   "answer": "FAISS is a library, not a database: no payload filtering, persistence or API, so it suits research or embedded use. pgvector is ideal when data already lives in Postgres and scale is modest, since it keeps one system and gives transactional joins. Qdrant fits when vector search is a core workload: strong filtered search, hybrid and multi-stage queries, quantization, and horizontal scaling, with a choice of self-hosting or cloud. Pinecone trades control and cost for a fully managed service."},
+
+  {"id": 49, "topic": "rag-design", "difficulty": 3, "tags": ["system-design", "capacity-planning", "scale"],
+   "question": "Design question: how would you serve 100 million 768-dimensional vectors with low latency?",
+   "answer": "Raw vectors alone are about 300 GB, so do not keep them in RAM. Use scalar or binary quantization with quantized vectors in RAM and originals on disk, with rescoring. Spread the collection over several shards across nodes with replication factor 2 or more for availability. Index every filtered payload field, bulk load with indexing deferred, tune hnsw_ef against a measured recall target, and put the application behind an alias for reindexing."},
+
+  {"id": 50, "topic": "rag-design", "difficulty": 2, "tags": ["pitfalls", "tuning"],
+   "question": "What are common mistakes teams make with Qdrant in production?",
+   "answer": "Filtering on fields that have no payload index. Creating a collection per user instead of using payload-based multitenancy. Using a distance metric that does not match the embedding model. Embedding queries and documents with different models or different prefixes. Never measuring recall against exact search. Storing huge payloads in RAM. Using deep offset pagination instead of scroll. And having no alias, so every reindex means downtime."}
+]

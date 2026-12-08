@@ -1,0 +1,15 @@
+# Local Qdrant server: binary, web UI, storage, snapshots, logs
+.qdrant_server/
+qdrant_storage/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

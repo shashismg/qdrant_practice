@@ -1,0 +1,13 @@
+# Alternative to ./start_server.sh for machines with Docker.
+#   docker compose up        -> http://localhost:6333/dashboard
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.20.3
+    ports:
+      - "127.0.0.1:6333:6333" # REST + dashboard
+      - "127.0.0.1:6334:6334" # gRPC
+    volumes:
+      - qdrant_storage:/qdrant/storage
+
+volumes:
+  qdrant_storage:
